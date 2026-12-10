@@ -1,0 +1,11 @@
+apiVersion: 1
+
+providers:
+  - name: sre-health-check
+    folder: SRE
+    type: file
+    # Alterações feitas pela interface não são salvas: a fonte da verdade é o
+    # JSON versionado no Git. Para mudar o dashboard, edite o arquivo.
+    allowUiUpdates: false
+    options:
+      path: /var/lib/grafana/dashboards

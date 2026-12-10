@@ -1,0 +1,23 @@
+global:
+  # Intervalo curto para estudo: os gráficos reagem rápido. Em produção o
+  # comum é 15s a 60s, porque cada scrape tem custo de rede e armazenamento.
+  scrape_interval: 5s
+  evaluation_interval: 5s
+
+rule_files:
+  - /etc/prometheus/alerts.yml
+
+scrape_configs:
+  # O Prometheus monitora a si mesmo.
+  - job_name: prometheus
+    static_configs:
+      - targets: ["localhost:9090"]
+
+  # Nossa aplicação. "app" é o nome do serviço no compose.yaml: dentro da rede
+  # do Docker Compose, os containers se encontram pelo nome do serviço.
+  - job_name: sre-health-check
+    metrics_path: /metrics
+    static_configs:
+      - targets: ["app:8000"]
+        labels:
+          environment: local

@@ -1,0 +1,60 @@
+# Stack local de observabilidade: aplicação + Prometheus + Grafana.
+#
+#   docker compose up -d --build
+#
+# - App:        http://localhost:8000/docs
+# - Prometheus: http://localhost:9090
+# - Grafana:    http://localhost:3000  (dashboard "SRE Health Check")
+
+services:
+  app:
+    build: .
+    image: sre-health-check:local
+    ports:
+      - "8000:8000"
+    environment:
+      # Ligado aqui para podermos gerar erros e latência e ver o efeito nos gráficos.
+      ENABLE_SIMULATION_ENDPOINTS: "true"
+    restart: unless-stopped
+
+  prometheus:
+    # Versão fixa: "latest" pode mudar sozinha e quebrar a stack sem aviso.
+    image: prom/prometheus:v3.16.0
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.retention.time=7d
+      # Permite recarregar a config sem reiniciar: POST /-/reload
+      - --web.enable-lifecycle
+    ports:
+      - "9090:9090"
+    volumes:
+      - ./monitoring/prometheus:/etc/prometheus:ro
+      - prometheus-data:/prometheus
+    depends_on:
+      - app
+    restart: unless-stopped
+
+  grafana:
+    image: grafana/grafana:13.3.3
+    ports:
+      - "3000:3000"
+    environment:
+      # Ambiente local de estudo: acesso anônimo de leitura, sem tela de login.
+      # Em produção isso seria desligado e o login integrado a um SSO.
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: "Viewer"
+      GF_SECURITY_ADMIN_USER: "admin"
+      GF_SECURITY_ADMIN_PASSWORD: "admin"
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: "/var/lib/grafana/dashboards/sre-health-check.json"
+    volumes:
+      # Provisioning: datasource e dashboard versionados no Git ("dashboards as code").
+      - ./monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./monitoring/grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafana-data:/var/lib/grafana
+    depends_on:
+      - prometheus
+    restart: unless-stopped
+
+volumes:
+  prometheus-data:
+  grafana-data:
