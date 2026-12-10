@@ -1,0 +1,53 @@
+# Regras de alerta. Boas práticas aplicadas:
+# - Alertar no SINTOMA que o usuário sente (erros, lentidão, indisponibilidade),
+#   não em causas (CPU alta, por exemplo, nem sempre afeta o usuário).
+# - "for": a condição precisa persistir por um tempo antes de disparar. Isso
+#   evita alertas por picos de poucos segundos (o chamado "flapping").
+# - Toda regra tem severidade, resumo e descrição para quem estiver de plantão.
+#
+# Os tempos estão curtos (1m) para você ver os alertas disparando durante os
+# testes. Em produção seriam maiores, ajustados ao SLO.
+
+groups:
+  - name: sre-health-check
+    rules:
+      - alert: ServiceDown
+        # "up" é criada pelo próprio Prometheus: 1 se o scrape funcionou, 0 se não.
+        expr: up{job="sre-health-check"} == 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Serviço sre-health-check fora do ar"
+          description: "O Prometheus não consegue coletar métricas de {{ $labels.instance }} há mais de 1 minuto."
+
+      - alert: HighErrorRate
+        # Fração de respostas 5xx nos últimos 2 minutos. O "> 0" no denominador
+        # evita divisão por zero quando não há tráfego.
+        expr: |
+          (
+            sum(rate(http_requests_total{job="sre-health-check", status_code=~"5.."}[2m]))
+            /
+            sum(rate(http_requests_total{job="sre-health-check"}[2m]))
+          ) > 0.05
+          and sum(rate(http_requests_total{job="sre-health-check"}[2m])) > 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Taxa de erros 5xx acima de 5%"
+          description: "{{ $value | humanizePercentage }} das requisições estão falhando com 5xx."
+
+      - alert: HighLatencyP99
+        # p99 calculado a partir do histograma, agregando todas as réplicas.
+        expr: |
+          histogram_quantile(
+            0.99,
+            sum by (le) (rate(http_request_duration_seconds_bucket{job="sre-health-check", route!="/metrics"}[2m]))
+          ) > 0.5
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Latência p99 acima de 500 ms"
+          description: "O p99 está em {{ $value | humanizeDuration }}."

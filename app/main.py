@@ -17,9 +17,8 @@ from app.config import Settings
 from app.errors import RequestIDMiddleware, register_error_handlers
 from app.metrics import Metrics
 from app.middleware import MetricsMiddleware
-from app.routes import health
+from app.routes import health, simulate
 from app.routes import metrics as metrics_routes
-from app.routes import simulate
 from app.state import ReadinessState
 
 logger = logging.getLogger("app")

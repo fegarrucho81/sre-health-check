@@ -11,8 +11,10 @@ from prometheus_client import (
     Gauge,
     Histogram,
     Info,
+    gc_collector,
+    platform_collector,
+    process_collector,
 )
-from prometheus_client import gc_collector, platform_collector, process_collector
 
 # Buckets do histograma de latência, em segundos. Cobrem de 5 ms a 10 s.
 # Os limites precisam conter o seu SLO: se o objetivo é "p99 < 300 ms",

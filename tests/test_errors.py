@@ -35,16 +35,17 @@ def test_unhandled_exception_returns_safe_500(sim_client, registry, caplog):
     assert "SimulatedFailure" in caplog.text
     assert error["request_id"] in caplog.text
     # E o erro aparece nas métricas.
-    assert registry.get_sample_value(
-        "http_requests_total",
-        {"method": "GET", "route": "/simulate/error", "status_code": "500"},
-    ) == 1
+    assert (
+        registry.get_sample_value(
+            "http_requests_total",
+            {"method": "GET", "route": "/simulate/error", "status_code": "500"},
+        )
+        == 1
+    )
 
 
 def test_validation_error_returns_details(sim_client):
-    error = assert_error_format(
-        sim_client.get("/simulate/latency?ms=-1"), 422, "validation_error"
-    )
+    error = assert_error_format(sim_client.get("/simulate/latency?ms=-1"), 422, "validation_error")
     assert error["details"][0]["loc"] == ["query", "ms"]
 
 

@@ -12,3 +12,9 @@ tests/
 *.md
 Dockerfile
 .dockerignore
+.github
+monitoring/
+scripts/
+compose.yaml
+pyproject.toml
+requirements-dev.txt
