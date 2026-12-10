@@ -13,6 +13,8 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 
 from app.config import Settings
+from app.routes import health
+from app.state import ReadinessState
 
 logger = logging.getLogger("app")
 
@@ -28,12 +30,21 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     settings = settings or Settings.from_env()
     _configure_logging(settings.log_level)
 
+    readiness = ReadinessState()
+    if settings.simulate_not_ready:
+        # Dependência fictícia sempre indisponível, para fins didáticos.
+        readiness.register_check("simulated_dependency", lambda: False)
+
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         # Inicialização: aqui entrariam conexões com banco, cache, etc.
         logger.info("Iniciando %s v%s", settings.service_name, settings.version)
+        readiness.startup_complete = True
+        logger.info("Aplicação pronta para receber tráfego")
         yield
-        # Encerramento: chamado quando o processo recebe SIGTERM.
+        # Encerramento: chamado quando o processo recebe SIGTERM. Marcamos
+        # "not ready" primeiro para o balanceador parar de enviar tráfego.
+        readiness.shutting_down = True
         logger.info("Encerrando %s", settings.service_name)
 
     app = FastAPI(
@@ -43,6 +54,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     )
     app.state.settings = settings
     app.state.started_at = time.monotonic()
+    app.state.readiness = readiness
+
+    app.include_router(health.router)
     return app
 
 
