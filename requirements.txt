@@ -1,0 +1,4 @@
+# Dependências de produção (versões fixas para builds reprodutíveis)
+fastapi==0.167.0
+uvicorn==0.56.0
+prometheus-client==0.26.0
