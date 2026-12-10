@@ -11,9 +11,13 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
+from prometheus_client import CollectorRegistry
 
 from app.config import Settings
+from app.metrics import Metrics
+from app.middleware import MetricsMiddleware
 from app.routes import health
+from app.routes import metrics as metrics_routes
 from app.state import ReadinessState
 
 logger = logging.getLogger("app")
@@ -26,9 +30,15 @@ def _configure_logging(level: str) -> None:
     )
 
 
-def create_app(settings: Settings | None = None) -> FastAPI:
+def create_app(
+    settings: Settings | None = None,
+    registry: CollectorRegistry | None = None,
+) -> FastAPI:
     settings = settings or Settings.from_env()
     _configure_logging(settings.log_level)
+
+    metrics = Metrics(registry)
+    metrics.app_info.info({"service": settings.service_name, "version": settings.version})
 
     readiness = ReadinessState()
     if settings.simulate_not_ready:
@@ -55,8 +65,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.settings = settings
     app.state.started_at = time.monotonic()
     app.state.readiness = readiness
+    app.state.metrics = metrics
 
+    app.add_middleware(MetricsMiddleware, metrics=metrics)
     app.include_router(health.router)
+    app.include_router(metrics_routes.router)
     return app
 
 
