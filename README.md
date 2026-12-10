@@ -15,6 +15,8 @@ erros padronizado, testes automatizados e execução em container.
 - [Tratamento de erros](#tratamento-de-erros)
 - [Testes](#testes)
 - [Docker](#docker)
+- [Observabilidade local (Prometheus + Grafana)](#observabilidade-local-prometheus--grafana)
+- [CI/CD (GitHub Actions)](#cicd-github-actions)
 - [Configuração](#configuração)
 
 ## Arquitetura
@@ -62,9 +64,13 @@ sre-health-check/
 │       ├── metrics.py     # /metrics
 │       └── simulate.py    # /simulate/* (simulação de falhas, opcional)
 ├── tests/                 # suíte Pytest
+├── monitoring/            # configuração do Prometheus e do Grafana
+├── scripts/               # gerador de tráfego para testes de observabilidade
+├── .github/workflows/     # pipeline de CI/CD
 ├── requirements.txt       # dependências de produção
 ├── requirements-dev.txt   # dependências de desenvolvimento e testes
-├── pyproject.toml         # configuração do Pytest e da cobertura
+├── pyproject.toml         # configuração do Ruff, do Pytest e da cobertura
+├── compose.yaml           # app + Prometheus + Grafana
 ├── Dockerfile
 └── .dockerignore
 ```
@@ -257,6 +263,71 @@ Boas práticas aplicadas no `Dockerfile`:
   `healthy`.
 - **`CMD` em formato exec**: o uvicorn é o PID 1 e recebe o `SIGTERM` do `docker stop`
   diretamente, com até 20 s para concluir as requisições em andamento.
+
+## Observabilidade local (Prometheus + Grafana)
+
+O `compose.yaml` sobe a aplicação junto com Prometheus e Grafana já configurados:
+
+```powershell
+docker compose up -d --build
+```
+
+| Serviço     | Endereço                     | Para que serve |
+|-------------|------------------------------|----------------|
+| Aplicação   | http://localhost:8000/docs   | API (com `/simulate/*` habilitado) |
+| Prometheus  | http://localhost:9090        | Coleta as métricas a cada 5 s e avalia os alertas |
+| Grafana     | http://localhost:3000        | Dashboard "SRE Health Check" (acesso anônimo; admin/admin para editar) |
+
+Para ver os gráficos e os alertas reagirem, gere tráfego com erros e lentidão:
+
+```powershell
+python scripts/generate_traffic.py --duration 300 --error-rate 0.15 --slow-rate 0.15
+```
+
+Em cerca de 2 minutos os alertas `HighErrorRate` e `HighLatencyP99` passam de
+*pending* para *firing* em http://localhost:9090/alerts. Para testar o `ServiceDown`,
+pare a aplicação com `docker compose stop app`.
+
+O que foi configurado em `monitoring/`:
+
+- **`prometheus/prometheus.yml`**: coleta o `/metrics` da aplicação pelo nome do serviço
+  (`app:8000`) dentro da rede do Compose.
+- **`prometheus/alerts.yml`**: três alertas baseados em **sintomas** que o usuário
+  sente: serviço fora do ar, taxa de erros 5xx acima de 5% e p99 acima de 500 ms. Cada
+  um tem um `for:` para ignorar picos curtos.
+- **`grafana/`**: datasource e dashboard **provisionados como código**. O dashboard
+  segue os sinais de ouro (tráfego, erros, latência, saturação) e é versionado no Git.
+  Alterações pela interface não são salvas, de propósito.
+
+Para derrubar tudo: `docker compose down` (acrescente `-v` para apagar também os dados).
+
+## CI/CD (GitHub Actions)
+
+O workflow `.github/workflows/ci-cd.yml` roda em toda pull request e em todo push na `main`:
+
+```
+lint (ruff) ──┐
+              ├──> build + smoke test do container ──> publicar imagem (só na main)
+testes ───────┘
+```
+
+| Job | O que valida |
+|-----|--------------|
+| **Lint** | `ruff check` (erros e más práticas) e `ruff format --check` (formatação padronizada) |
+| **Testes** | Suíte Pytest com cobertura mínima de 90%. O resumo aparece na página da execução |
+| **Build + smoke test** | Constrói a imagem, espera o `HEALTHCHECK` ficar `healthy`, chama `/health`, `/ready` e `/metrics`, confirma que `/simulate/*` está desligado e que o container encerra com código 0 ao receber `SIGTERM` |
+| **Publicar (CD)** | Só após o merge na `main`: envia a imagem para o GitHub Container Registry |
+
+A imagem publicada recebe duas tags:
+
+- `ghcr.io/fegarrucho81/sre-health-check:sha-<commit>`: imutável, permite rollback exato.
+- `ghcr.io/fegarrucho81/sre-health-check:latest`: sempre a última versão da `main`.
+
+Para rodar o mesmo lint localmente antes de abrir uma PR:
+
+```powershell
+ruff check . ; ruff format --check .
+```
 
 ## Configuração
 

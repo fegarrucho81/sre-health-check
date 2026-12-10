@@ -1,0 +1,162 @@
+# Pipeline de CI/CD
+#
+# Em pull requests (CI):   lint -> testes -> build da imagem + smoke test
+# Em push na main (CD):    tudo acima -> publica a imagem no GitHub Container Registry
+#
+# A PR só deve ser mergeada com o CI verde. Depois do merge, o mesmo pipeline
+# roda na main e entrega a imagem pronta para deploy.
+
+name: CI/CD
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch: # Permite rodar manualmente pela aba Actions.
+
+# Se um novo commit chegar na mesma branch, cancela a execução anterior:
+# não faz sentido gastar minutos de CI validando um código que já mudou.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+# Princípio do menor privilégio: por padrão o token do workflow só lê o repo.
+# Apenas o job de publicação ganha permissão de escrita em packages.
+permissions:
+  contents: read
+
+env:
+  PYTHON_VERSION: "3.13"
+  IMAGE_NAME: ghcr.io/${{ github.repository }}
+
+jobs:
+  lint:
+    name: Lint (ruff)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: requirements-dev.txt
+      - run: python -m pip install -r requirements-dev.txt
+      - name: Verificar erros e boas práticas
+        run: ruff check --output-format=github .
+      - name: Verificar formatação
+        run: ruff format --check .
+
+  test:
+    name: Testes (pytest)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: requirements-dev.txt
+      - run: python -m pip install -r requirements-dev.txt
+      - name: Rodar testes com cobertura (mínimo 90%)
+        run: python -m pytest --cov --cov-report=term --cov-report=xml
+      - name: Publicar resumo da cobertura
+        if: always()
+        run: |
+          echo "## Cobertura de testes" >> "$GITHUB_STEP_SUMMARY"
+          python -m coverage report --format=markdown >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: coverage-report
+          path: coverage.xml
+
+  build:
+    name: Build + smoke test do container
+    needs: [lint, test] # Não adianta empacotar código que não passou nos testes.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: docker/setup-buildx-action@v4
+      - name: Build da imagem
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          load: true # Disponibiliza a imagem no Docker local do runner.
+          tags: sre-health-check:ci
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Subir o container
+        run: docker run -d --name app -p 8000:8000 sre-health-check:ci
+
+      - name: Esperar o HEALTHCHECK do Docker ficar "healthy"
+        run: |
+          for i in $(seq 1 30); do
+            status=$(docker inspect --format '{{.State.Health.Status}}' app)
+            echo "Tentativa $i: $status"
+            [ "$status" = "healthy" ] && exit 0
+            sleep 2
+          done
+          docker logs app
+          exit 1
+
+      - name: Smoke test dos endpoints
+        run: |
+          set -euo pipefail
+          curl -fsS http://localhost:8000/health | tee /dev/stderr | grep -q '"status":"ok"'
+          curl -fsS http://localhost:8000/ready  | tee /dev/stderr | grep -q '"status":"ready"'
+          curl -fsS http://localhost:8000/metrics | grep -q '^http_requests_total'
+          # Endpoints de simulação devem estar DESLIGADOS na imagem padrão.
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://localhost:8000/simulate/error)" = "404"
+
+      - name: Verificar desligamento gracioso (SIGTERM -> exit 0)
+        run: |
+          docker stop app
+          exit_code=$(docker inspect --format '{{.State.ExitCode}}' app)
+          docker logs app
+          echo "Exit code: $exit_code"
+          test "$exit_code" = "0"
+
+  publish:
+    name: Publicar imagem (CD)
+    needs: build
+    # Só publica depois do merge na main, nunca a partir de uma PR.
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment: production # Aparece em "Deployments" no GitHub, com histórico.
+    permissions:
+      contents: read
+      packages: write # Necessário para enviar a imagem ao ghcr.io.
+    steps:
+      - uses: actions/checkout@v7
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Gerar tags da imagem
+        id: meta
+        uses: docker/metadata-action@v6
+        with:
+          images: ${{ env.IMAGE_NAME }}
+          # sha-<commit>: imutável, permite rollback exato para qualquer versão.
+          # latest: aponta sempre para a última versão da main.
+          tags: |
+            type=sha,format=short
+            type=raw,value=latest
+      - name: Build e push
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+      - name: Resumo do deploy
+        run: |
+          echo "## Imagem publicada" >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+          echo "${{ steps.meta.outputs.tags }}" >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
