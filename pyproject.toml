@@ -1,0 +1,19 @@
+[project]
+name = "sre-health-check"
+version = "0.1.0"
+description = "Serviço monitorável de exemplo com health checks e métricas Prometheus"
+requires-python = ">=3.13"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra --strict-markers"
+# Avisos de depreciação viram erro: descobrimos cedo o que vai quebrar no futuro.
+filterwarnings = ["error::DeprecationWarning"]
+
+[tool.coverage.run]
+source = ["app"]
+branch = true
+
+[tool.coverage.report]
+show_missing = true
+fail_under = 90
