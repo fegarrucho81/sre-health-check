@@ -1,0 +1,14 @@
+# Tudo que não precisa ir para a imagem: deixa o build mais rápido
+# e evita vazar arquivos locais (ambiente virtual, histórico do git, etc.).
+.git
+.gitignore
+.venv
+__pycache__/
+*.pyc
+.pytest_cache/
+.coverage
+htmlcov/
+tests/
+*.md
+Dockerfile
+.dockerignore
