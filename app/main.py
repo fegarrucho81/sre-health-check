@@ -14,10 +14,12 @@ from fastapi import FastAPI
 from prometheus_client import CollectorRegistry
 
 from app.config import Settings
+from app.errors import RequestIDMiddleware, register_error_handlers
 from app.metrics import Metrics
 from app.middleware import MetricsMiddleware
 from app.routes import health
 from app.routes import metrics as metrics_routes
+from app.routes import simulate
 from app.state import ReadinessState
 
 logger = logging.getLogger("app")
@@ -67,9 +69,17 @@ def create_app(
     app.state.readiness = readiness
     app.state.metrics = metrics
 
+    # Ordem dos middlewares: o último adicionado é o mais externo. O request ID
+    # fica por fora para existir durante todo o processamento, inclusive nos erros.
     app.add_middleware(MetricsMiddleware, metrics=metrics)
+    app.add_middleware(RequestIDMiddleware)
+    register_error_handlers(app)
+
     app.include_router(health.router)
     app.include_router(metrics_routes.router)
+    if settings.enable_simulation_endpoints:
+        logger.warning("Endpoints /simulate/* HABILITADOS: não use em produção")
+        app.include_router(simulate.router)
     return app
 
 
