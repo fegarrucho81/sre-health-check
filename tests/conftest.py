@@ -28,9 +28,7 @@ def make_client(registry: CollectorRegistry) -> Iterator[Callable[..., TestClien
         settings = Settings(**settings_overrides)
         # raise_server_exceptions=False: queremos ver a resposta 500 que o
         # cliente real veria, e não a exceção propagada para dentro do teste.
-        client = TestClient(
-            create_app(settings, registry=registry), raise_server_exceptions=False
-        )
+        client = TestClient(create_app(settings, registry=registry), raise_server_exceptions=False)
         client.__enter__()  # Dispara o lifespan (startup).
         clients.append(client)
         return client

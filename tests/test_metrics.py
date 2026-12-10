@@ -62,10 +62,13 @@ def test_unknown_paths_use_unmatched_label(client, registry):
         client.get(f"/random-path-{i}")
 
     assert requests_total(registry, "GET", "unmatched", "404") == 5
-    assert registry.get_sample_value(
-        "http_requests_total",
-        {"method": "GET", "route": "/random-path-0", "status_code": "404"},
-    ) is None
+    assert (
+        registry.get_sample_value(
+            "http_requests_total",
+            {"method": "GET", "route": "/random-path-0", "status_code": "404"},
+        )
+        is None
+    )
 
 
 def test_route_label_uses_template_not_raw_path(sim_client, registry):

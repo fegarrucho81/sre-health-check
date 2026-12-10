@@ -77,9 +77,7 @@ def error_response(
     headers: dict[str, str] | None = None,
 ) -> JSONResponse:
     request_id = get_request_id(request)
-    body: dict[str, Any] = {
-        "error": {"code": code, "message": message, "request_id": request_id}
-    }
+    body: dict[str, Any] = {"error": {"code": code, "message": message, "request_id": request_id}}
     if details is not None:
         body["error"]["details"] = details
     # O cabeçalho é adicionado aqui também porque o handler de 500 roda fora
@@ -91,14 +89,10 @@ def error_response(
     )
 
 
-async def http_exception_handler(
-    request: Request, exc: StarletteHTTPException
-) -> JSONResponse:
+async def http_exception_handler(request: Request, exc: StarletteHTTPException) -> JSONResponse:
     """404, 405 e qualquer HTTPException lançada pelas rotas."""
     code = _ERROR_CODES.get(exc.status_code, "http_error")
-    return error_response(
-        request, exc.status_code, code, str(exc.detail), headers=exc.headers
-    )
+    return error_response(request, exc.status_code, code, str(exc.detail), headers=exc.headers)
 
 
 async def validation_exception_handler(
