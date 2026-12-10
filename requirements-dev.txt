@@ -1,0 +1,6 @@
+﻿# Dependências de desenvolvimento e testes (inclui as de produção)
+-r requirements.txt
+pytest==9.2.0
+pytest-cov==7.1.0
+# Cliente HTTP usado pelo TestClient do FastAPI/Starlette
+httpx2==2.18.1
