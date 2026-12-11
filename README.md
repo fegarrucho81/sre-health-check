@@ -323,6 +323,25 @@ A imagem publicada recebe duas tags:
 - `ghcr.io/fegarrucho81/sre-health-check:sha-<commit>`: imutável, permite rollback exato.
 - `ghcr.io/fegarrucho81/sre-health-check:latest`: sempre a última versão da `main`.
 
+### Testes de observabilidade (`.github/workflows/observability.yml`)
+
+Um segundo workflow, também disparado em toda PR, testa o **monitoramento**:
+
+- `promtool check config`: valida a sintaxe do `prometheus.yml` e do `alerts.yml`.
+- `promtool test rules`: testes unitários dos alertas em
+  `monitoring/prometheus/alerts_test.yml`. Simulam séries de métricas e verificam
+  que cada alerta dispara quando deve e fica quieto quando não deve.
+- Validação do JSON do dashboard e do `compose.yaml`.
+- **Teste de integração**: sobe a stack inteira, gera tráfego com 30% de erros e
+  confirma que o Prometheus coletou as métricas, que as regras carregaram, que o alerta
+  `HighErrorRate` reagiu e que o Grafana subiu com o dashboard.
+
+Para rodar os testes dos alertas localmente:
+
+```powershell
+docker run --rm --entrypoint promtool -v "${PWD}/monitoring/prometheus:/etc/prometheus:ro" -w /etc/prometheus prom/prometheus:v3.16.0 test rules alerts_test.yml
+```
+
 Para rodar o mesmo lint localmente antes de abrir uma PR:
 
 ```powershell
