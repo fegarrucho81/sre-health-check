@@ -1,0 +1,127 @@
+# Pipeline de testes da observabilidade
+#
+# O ci-cd.yml testa a APLICAÇÃO. Este workflow testa o MONITORAMENTO dela:
+# configs do Prometheus, regras de alerta e a stack inteira funcionando junta.
+# Monitoramento quebrado é perigoso porque falha em silêncio: o painel fica
+# vazio e o alerta não toca justamente no dia em que você precisa dele.
+
+name: Observability tests
+
+on:
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: observability-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  PROMETHEUS_IMAGE: prom/prometheus:v3.16.0
+
+jobs:
+  validate:
+    name: Validar configs e testar alertas
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Validar prometheus.yml e alerts.yml (promtool check)
+        run: |
+          docker run --rm --entrypoint promtool \
+            -v "$PWD/monitoring/prometheus:/etc/prometheus:ro" \
+            "$PROMETHEUS_IMAGE" check config /etc/prometheus/prometheus.yml
+
+      - name: Testes unitários dos alertas (promtool test rules)
+        run: |
+          docker run --rm --entrypoint promtool \
+            -v "$PWD/monitoring/prometheus:/etc/prometheus:ro" -w /etc/prometheus \
+            "$PROMETHEUS_IMAGE" test rules alerts_test.yml
+
+      - name: Validar o JSON do dashboard do Grafana
+        run: |
+          python3 - <<'EOF'
+          import json
+          with open("monitoring/grafana/dashboards/sre-health-check.json") as f:
+              dashboard = json.load(f)
+          panels = [p for p in dashboard["panels"] if p["type"] != "row"]
+          assert dashboard["uid"] == "sre-health-check", "uid do dashboard mudou"
+          assert panels, "dashboard sem painéis"
+          for p in panels:
+              assert p.get("targets"), f"painel sem consulta: {p['title']}"
+          print(f"OK: {len(panels)} painéis, todos com consulta")
+          EOF
+
+      - name: Validar o compose.yaml
+        run: docker compose config --quiet
+
+  integration:
+    name: Teste de integração da stack
+    needs: validate
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Subir app + Prometheus + Grafana
+        # --wait espera os containers com HEALTHCHECK ficarem "healthy".
+        run: docker compose up -d --build --wait
+
+      - name: Gerar tráfego com 30% de erros
+        run: python3 scripts/generate_traffic.py --duration 30 --rps 10 --error-rate 0.3
+
+      - name: Prometheus está coletando a aplicação?
+        run: |
+          for i in $(seq 1 20); do
+            health=$(curl -s http://localhost:9090/api/v1/targets \
+              | jq -r '.data.activeTargets[] | select(.labels.job=="sre-health-check") | .health')
+            echo "Tentativa $i: target $health"
+            [ "$health" = "up" ] && exit 0
+            sleep 3
+          done
+          exit 1
+
+      - name: As métricas do tráfego chegaram ao Prometheus?
+        run: |
+          total=$(curl -s http://localhost:9090/api/v1/query \
+            --data-urlencode 'query=sum(http_requests_total{job="sre-health-check"})' \
+            | jq -r '.data.result[0].value[1]')
+          errors=$(curl -s http://localhost:9090/api/v1/query \
+            --data-urlencode 'query=sum(http_requests_total{job="sre-health-check",status_code="500"})' \
+            | jq -r '.data.result[0].value[1]')
+          echo "Requisições registradas: $total | erros 500: $errors"
+          awk -v t="$total" -v e="$errors" 'BEGIN { exit !(t > 100 && e > 0) }'
+
+      - name: As regras de alerta carregaram sem erro?
+        run: |
+          curl -s http://localhost:9090/api/v1/rules \
+            | jq -e '[.data.groups[].rules[] | select(.health != "ok")] | length == 0'
+
+      - name: O alerta HighErrorRate reagiu aos erros?
+        # Com 30% de erros, o alerta deve estar "pending" (esperando o for: 1m)
+        # ou já "firing". Se continuar "inactive", a regra está quebrada.
+        run: |
+          for i in $(seq 1 20); do
+            state=$(curl -s http://localhost:9090/api/v1/alerts \
+              | jq -r '.data.alerts[] | select(.labels.alertname=="HighErrorRate") | .state')
+            echo "Tentativa $i: HighErrorRate = ${state:-inactive}"
+            [ -n "$state" ] && exit 0
+            sleep 3
+          done
+          exit 1
+
+      - name: Grafana subiu com o dashboard provisionado?
+        run: |
+          curl -fsS http://localhost:3000/api/health | jq -e '.database == "ok"'
+          curl -fsS "http://localhost:3000/api/dashboards/uid/sre-health-check" \
+            | jq -e '.dashboard.title == "SRE Health Check"'
+
+      - name: Logs dos containers (só se algo falhar)
+        if: failure()
+        run: docker compose logs
+
+      - name: Derrubar a stack
+        if: always()
+        run: docker compose down -v
