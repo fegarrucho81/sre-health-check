@@ -1,0 +1,109 @@
+# Testes unitários das regras de alerta, executados com:
+#   promtool test rules monitoring/prometheus/alerts_test.yml
+#
+# Alertas também são código: se alguém mudar uma regra e ela parar de
+# disparar (ou disparar quando não deveria), o teste quebra ANTES de
+# descobrirmos isso num incidente real às 3 da manhã.
+#
+# Notação das séries: '0+20x10' = começa em 0 e soma 20 a cada intervalo,
+# por 10 intervalos. Com interval: 1m, isso é 20 requisições por minuto.
+
+rule_files:
+  - alerts.yml
+
+evaluation_interval: 15s
+
+tests:
+  # 20% de erros 5xx: acima do limite de 5%, deve disparar.
+  - interval: 1m
+    input_series:
+      - series: 'http_requests_total{job="sre-health-check", method="GET", route="/health", status_code="500"}'
+        values: '0+20x10'
+      - series: 'http_requests_total{job="sre-health-check", method="GET", route="/health", status_code="200"}'
+        values: '0+80x10'
+    alert_rule_test:
+      # Logo no início ainda não passou o "for: 1m": nada dispara.
+      - eval_time: 1m
+        alertname: HighErrorRate
+        exp_alerts: []
+      - eval_time: 5m
+        alertname: HighErrorRate
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+            exp_annotations:
+              summary: "Taxa de erros 5xx acima de 5%"
+              description: "20% das requisições estão falhando com 5xx."
+
+  # 1% de erros: abaixo do limite, NÃO pode disparar (evita falso positivo).
+  - interval: 1m
+    input_series:
+      - series: 'http_requests_total{job="sre-health-check", method="GET", route="/health", status_code="500"}'
+        values: '0+1x10'
+      - series: 'http_requests_total{job="sre-health-check", method="GET", route="/health", status_code="200"}'
+        values: '0+99x10'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: HighErrorRate
+        exp_alerts: []
+
+  # Sem tráfego nenhum: não pode disparar (nada de divisão por zero).
+  - interval: 1m
+    input_series:
+      - series: 'http_requests_total{job="sre-health-check", method="GET", route="/health", status_code="200"}'
+        values: '0x10'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: HighErrorRate
+        exp_alerts: []
+
+  # Scrape falhando: o serviço está fora do ar.
+  - interval: 1m
+    input_series:
+      - series: 'up{job="sre-health-check", instance="app:8000"}'
+        values: '1 1 0 0 0 0'
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: ServiceDown
+        exp_alerts: []
+      - eval_time: 4m
+        alertname: ServiceDown
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              job: sre-health-check
+              instance: app:8000
+            exp_annotations:
+              summary: "Serviço sre-health-check fora do ar"
+              description: "O Prometheus não consegue coletar métricas de app:8000 há mais de 1 minuto."
+
+  # Todas as requisições levam entre 0,5 s e 1 s: p99 acima de 500 ms.
+  - interval: 1m
+    input_series:
+      - series: 'http_request_duration_seconds_bucket{job="sre-health-check", route="/health", le="0.5"}'
+        values: '0x10'
+      - series: 'http_request_duration_seconds_bucket{job="sre-health-check", route="/health", le="1.0"}'
+        values: '0+10x10'
+      - series: 'http_request_duration_seconds_bucket{job="sre-health-check", route="/health", le="+Inf"}'
+        values: '0+10x10'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: HighLatencyP99
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+            exp_annotations:
+              summary: "Latência p99 acima de 500 ms"
+              description: "O p99 está em 995ms."
+
+  # O scrape do /metrics é ignorado: ele não pode disparar o alerta de latência.
+  - interval: 1m
+    input_series:
+      - series: 'http_request_duration_seconds_bucket{job="sre-health-check", route="/metrics", le="0.5"}'
+        values: '0x10'
+      - series: 'http_request_duration_seconds_bucket{job="sre-health-check", route="/metrics", le="+Inf"}'
+        values: '0+10x10'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: HighLatencyP99
+        exp_alerts: []
